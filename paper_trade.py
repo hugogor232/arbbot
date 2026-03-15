@@ -10,7 +10,7 @@ Fill simulation (honest):
     Only depletion beyond our queue-ahead credits simulated fill size.
 
 Inventory / risk:
-    Multiple concurrent entries per asset (max_positions_per_asset).
+    Single active entry per asset at a time (plus max_positions_per_asset hard cap).
     Worst-case exposure cap (max_worst_case_loss_usdc) blocks new entries.
 
 Execution lifecycle:
@@ -168,6 +168,7 @@ class PaperTrader:
         "pair_lt_1_count", "pair_lt_1_rate", "pair_lt_099_count", "pair_lt_099_rate",
         "entries", "open_positions", "open_states", "complete", "partial", "expired",
         "expired_partial", "expired_no_fill",
+        "kill_switch_count",
         "cancel_count", "nearest_close_s", "from_slug", "status",
     ]
 
@@ -192,6 +193,7 @@ class PaperTrader:
         self.expired_count: int = 0
         self.expired_partial_count: int = 0
         self.expired_no_fill_count: int = 0
+        self.kill_switch_count: int = 0
         self.cancel_count: int = 0
         self.total_pnl: float = 0.0
 
@@ -346,6 +348,10 @@ class PaperTrader:
                 )
                 continue
 
+            if entry.status in ("yes_filled", "no_filled") and shock_now:
+                self._trigger_kill_switch("BINANCE_SHOCK_PARTIAL", now_ts, asset=asset)
+                return
+
             if (
                 entry.status == "open"
                 and self.lifecycle.should_cancel(entry, yes_book, no_book, now_ts)
@@ -366,10 +372,12 @@ class PaperTrader:
 
         # ── new entry if eligible, lifecycle and inventory caps allow ──
         market_age_s = max(0.0, now_ts - market.start_ts)
+        has_open_entry = len(self.inventory.open_entries_for(asset)) > 0
         if (
             result.eligible
             and market_age_s >= self.settings.no_new_quotes_first_s
             and remaining_s > self.settings.no_new_quotes_last_s
+            and not has_open_entry
             and not blocked_by_shock
             and self.lifecycle.can_post(asset, now_ts)
             and self.inventory.can_add_entry(
@@ -503,11 +511,61 @@ class PaperTrader:
             expired_partial=self.expired_partial_count,
             expired_no_fill=self.expired_no_fill_count,
             cancel_count=self.cancel_count,
+            kill_switch_count=self.kill_switch_count,
             pnl=f"{self.total_pnl:+.6f}",
             nearest_close_s=f"{nearest_close:.0f}" if nearest_close is not None else "-",
             bnb=self.binance.prices_summary(now_ts),
             bnb_msgs=self.binance.total_messages,
         )
+
+    def _trigger_kill_switch(self, reason: str, now_ts: float, asset: str | None = None) -> int:
+        """Emergency close of open entries; explicitly includes partial states."""
+        if asset is None:
+            targets = list(self.inventory.all_open_entries())
+        else:
+            targets = list(self.inventory.open_entries_for(asset))
+
+        if not targets:
+            return 0
+
+        closed_by_asset: set[str] = set()
+        for entry in targets:
+            status_before = entry.status
+            entry.expire()
+            self._emit(
+                "KILL_SWITCH_EXIT",
+                entry.asset,
+                entry.market_slug,
+                reason=reason,
+                status_before=status_before,
+                yes_filled=entry.yes_leg.filled,
+                no_filled=entry.no_leg.filled,
+                pnl=f"{entry.pnl:+.4f}",
+            )
+            self.inventory.remove_entry(entry)
+            self.closed_entries.append(entry)
+            self.expired_count += 1
+            if entry.expired_partial:
+                self.expired_partial_count += 1
+            else:
+                self.expired_no_fill_count += 1
+            self.total_pnl += entry.pnl
+            closed_by_asset.add(entry.asset)
+
+        for closed_asset in closed_by_asset:
+            if self.inventory.position_count(closed_asset) == 0:
+                self.lifecycle.on_cleared(closed_asset, now_ts)
+
+        self.kill_switch_count += 1
+        self._emit(
+            "KILL_SWITCH",
+            asset or "ALL",
+            "safety",
+            reason=reason,
+            closed=len(targets),
+            scope="asset" if asset else "global",
+        )
+        return len(targets)
 
     # ── rollover ─────────────────────────────────────────────────────
 
@@ -628,6 +686,10 @@ class PaperTrader:
                     self._heartbeat(plan, now_ts)
                     last_scan = now_ts
 
+        except Exception as exc:
+            self._trigger_kill_switch(f"RUNTIME_EXCEPTION:{type(exc).__name__}", time.time())
+            raise
+
         finally:
             feed_task.cancel()
             binance_task.cancel()
@@ -664,6 +726,7 @@ class PaperTrader:
         print(f"  complete trades    : {self.complete_count}  pnl={self.total_pnl:+.6f}", flush=True)
         print(f"  partial open       : {partial_open}", flush=True)
         print(f"  cancelled quotes   : {self.cancel_count}", flush=True)
+        print(f"  kill switches      : {self.kill_switch_count}", flush=True)
         print(f"  expired total      : {self.expired_count}", flush=True)
         print(f"    - partial fills  : {self.expired_partial_count}", flush=True)
         print(f"    - no fill        : {self.expired_no_fill_count}", flush=True)

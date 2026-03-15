@@ -37,6 +37,9 @@ def _get_env_str(key: str, default: str) -> str:
 class FinabotSettings:
     gamma_api_url: str = "https://gamma-api.polymarket.com"
     poly_ws_url: str = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+    poly_user_ws_url: str = "wss://ws-subscriptions-clob.polymarket.com/ws/user"
+    clob_api_url: str = "https://clob.polymarket.com"
+    clob_chain_id: int = 137
     tag_15m: str = "102467"
     trade_assets: tuple[str, ...] = ("BTC", "ETH", "XRP", "SOL")
 
@@ -47,7 +50,7 @@ class FinabotSettings:
     no_new_quotes_last_s: int = 60
 
     max_worst_case_loss_usdc: float = 50.0
-    max_positions_per_asset: int = 3
+    max_positions_per_asset: int = 1
 
     # Execution lifecycle
     min_resting_s: float = 2.0
@@ -63,9 +66,31 @@ class FinabotSettings:
     poly_ping_s: int = 10
     stale_book_s: int = 7
 
+    # Live execution (P1)
+    live_trading_enabled: bool = False
+    polymarket_private_key: str = ""
+    polymarket_signature_type: int = 0
+    polymarket_funder_address: str = ""
+    polymarket_api_key: str = ""
+    polymarket_api_secret: str = ""
+    polymarket_api_passphrase: str = ""
+    execution_retry_max_attempts: int = 4
+    execution_retry_base_delay_s: float = 0.25
+    execution_retry_max_delay_s: float = 3.0
+    execution_circuit_failures: int = 5
+    execution_circuit_cooldown_s: float = 30.0
+    execution_http_timeout_s: float = 10.0
+    execution_idempotency_ttl_s: float = 120.0
+    execution_fee_rate_default: float = 0.0175
+    execution_fee_exponent_default: float = 1.0
+    execution_maker_rebate_rate: float = 0.20
+
     def __post_init__(self) -> None:
         self.gamma_api_url = _get_env_str("FINABOT_GAMMA_API_URL", self.gamma_api_url)
         self.poly_ws_url = _get_env_str("FINABOT_POLY_WS_URL", self.poly_ws_url)
+        self.poly_user_ws_url = _get_env_str("FINABOT_POLY_USER_WS_URL", self.poly_user_ws_url)
+        self.clob_api_url = _get_env_str("FINABOT_CLOB_API_URL", self.clob_api_url)
+        self.clob_chain_id = _get_env_int("FINABOT_CLOB_CHAIN_ID", self.clob_chain_id)
         self.tag_15m = _get_env_str("FINABOT_TAG_15M", self.tag_15m)
 
         assets_raw = _get_env_str("FINABOT_TRADE_ASSETS", ",".join(self.trade_assets))
@@ -90,6 +115,26 @@ class FinabotSettings:
         self.market_refresh_s = _get_env_int("FINABOT_MARKET_REFRESH_S", self.market_refresh_s)
         self.poly_ping_s = _get_env_int("FINABOT_POLY_PING_S", self.poly_ping_s)
         self.stale_book_s = _get_env_int("FINABOT_STALE_BOOK_S", self.stale_book_s)
+
+        self.live_trading_enabled = _get_env_str("FINABOT_LIVE_TRADING_ENABLED", "false").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        self.polymarket_private_key = _get_env_str("POLYMARKET_PRIVATE_KEY", self.polymarket_private_key)
+        self.polymarket_signature_type = _get_env_int("POLYMARKET_SIGNATURE_TYPE", self.polymarket_signature_type)
+        self.polymarket_funder_address = _get_env_str("POLYMARKET_FUNDER_ADDRESS", self.polymarket_funder_address)
+        self.polymarket_api_key = _get_env_str("POLYMARKET_API_KEY", self.polymarket_api_key)
+        self.polymarket_api_secret = _get_env_str("POLYMARKET_API_SECRET", self.polymarket_api_secret)
+        self.polymarket_api_passphrase = _get_env_str("POLYMARKET_API_PASSPHRASE", self.polymarket_api_passphrase)
+        self.execution_retry_max_attempts = _get_env_int("FINABOT_EXEC_RETRY_MAX_ATTEMPTS", self.execution_retry_max_attempts)
+        self.execution_retry_base_delay_s = _get_env_float("FINABOT_EXEC_RETRY_BASE_DELAY_S", self.execution_retry_base_delay_s)
+        self.execution_retry_max_delay_s = _get_env_float("FINABOT_EXEC_RETRY_MAX_DELAY_S", self.execution_retry_max_delay_s)
+        self.execution_circuit_failures = _get_env_int("FINABOT_EXEC_CIRCUIT_FAILURES", self.execution_circuit_failures)
+        self.execution_circuit_cooldown_s = _get_env_float("FINABOT_EXEC_CIRCUIT_COOLDOWN_S", self.execution_circuit_cooldown_s)
+        self.execution_http_timeout_s = _get_env_float("FINABOT_EXEC_HTTP_TIMEOUT_S", self.execution_http_timeout_s)
+        self.execution_idempotency_ttl_s = _get_env_float("FINABOT_EXEC_IDEMPOTENCY_TTL_S", self.execution_idempotency_ttl_s)
+        self.execution_fee_rate_default = _get_env_float("FINABOT_EXEC_FEE_RATE_DEFAULT", self.execution_fee_rate_default)
+        self.execution_fee_exponent_default = _get_env_float("FINABOT_EXEC_FEE_EXPONENT_DEFAULT", self.execution_fee_exponent_default)
+        self.execution_maker_rebate_rate = _get_env_float("FINABOT_EXEC_MAKER_REBATE_RATE", self.execution_maker_rebate_rate)
 
 
 SETTINGS = FinabotSettings()
